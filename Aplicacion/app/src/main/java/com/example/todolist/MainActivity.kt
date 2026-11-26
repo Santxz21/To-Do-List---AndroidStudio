@@ -24,6 +24,44 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.util.Calendar
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import androidx.core.app.NotificationCompat
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+
+// ---------- DataStore (sesión + ajustes) ----------
+// Un solo DataStore con dos grupos de claves. Cerrar sesión borra solo las de sesión;
+// restablecer borra solo las de ajustes.
+private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = "todolist_app_data")
+
+private object K {
+    // Sesión
+    val LOGGED_IN = booleanPreferencesKey("logged_in")
+    val USER_ID = longPreferencesKey("user_id")
+    val USER_USERNAME = stringPreferencesKey("user_username")
+    val USER_NAME = stringPreferencesKey("user_name")
+    val USER_EMAIL = stringPreferencesKey("user_email")
+    // Ajustes
+    val DARK = booleanPreferencesKey("dark_theme")
+    val NOTIF = booleanPreferencesKey("notifications")
+    val LANG = stringPreferencesKey("language")
+}
 
 class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 
@@ -42,7 +80,38 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 
     // ---------- Datos y estado ----------
     private val db by lazy { TodoDb(this) }
-    private val prefs by lazy { getSharedPreferences("todolist_prefs", Context.MODE_PRIVATE) }
+    private val DEFAULT_DARK = true
+    private val DEFAULT_NOTIF = true
+    private val DEFAULT_LANG = "es"
+    private var notif = DEFAULT_NOTIF
+    private var lang = DEFAULT_LANG
+
+    // ---------- Acceso a DataStore ----------
+    private val ds get() = applicationContext.appDataStore
+
+    private suspend fun saveSession(u: User) {
+        ds.edit {
+            it[K.LOGGED_IN] = true
+            it[K.USER_ID] = u.id
+            it[K.USER_USERNAME] = u.username
+            it[K.USER_NAME] = u.name
+            it[K.USER_EMAIL] = u.email
+        }
+    }
+
+    private suspend fun clearSession() {
+        ds.edit {
+            it.remove(K.LOGGED_IN); it.remove(K.USER_ID); it.remove(K.USER_USERNAME)
+            it.remove(K.USER_NAME); it.remove(K.USER_EMAIL)
+        }
+    }
+
+    private suspend fun saveDark(v: Boolean) { ds.edit { it[K.DARK] = v } }
+    private suspend fun saveNotif(v: Boolean) { ds.edit { it[K.NOTIF] = v } }
+    private suspend fun saveLang(v: String) { ds.edit { it[K.LANG] = v } }
+    private suspend fun resetSavedSettings() {
+        ds.edit { it.remove(K.DARK); it.remove(K.NOTIF); it.remove(K.LANG) }
+    }
     private var user: User? = null
     private var tasks: MutableList<Task> = mutableListOf()
 
@@ -59,6 +128,24 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
     private var presetDate = Dates.today() // Esta es la fecha al crear tarea
 
     private fun d(x: Int) = (x * resources.displayMetrics.density).toInt()
+
+    // ---------- Idioma ----------
+    private fun tr(es: String, en: String) = if (lang == "en") en else es
+
+    /** Etiqueta visible de los valores que se guardan siempre en español (filtros, prioridad, categoría). */
+    private fun lbl(v: String): String = if (lang != "en") v else when (v) {
+        "Todas" -> "All"
+        "Pendientes" -> "Pending"
+        "En proceso" -> "In progress"
+        "Completadas" -> "Completed"
+        "Alta" -> "High"
+        "Media" -> "Medium"
+        "Baja" -> "Low"
+        "Escuela" -> "School"
+        "Trabajo" -> "Work"
+        "Compras" -> "Shopping"
+        else -> v
+    }
 
     private fun shape(c: Int, r: Int = 14, stroke: Int = 0) = GradientDrawable().apply {
         setColor(c)
@@ -124,7 +211,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             .setTitle(title)
             .setView(box)
             .setPositiveButton(okText, null)
-            .setNegativeButton("Cancelar", null)
+            .setNegativeButton(tr("Cancelar", "Cancel"), null)
             .create()
         // Se sobreescribe el click para que el diálogo no se cierre si hay errores de validación
         dlg.setOnShowListener {
@@ -153,9 +240,59 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, true)
-        dark = prefs.getBoolean("dark", true)
         applyPalette()
-        show("login")
+        // Pantalla en la que estaba antes de que la activity se recreara (p. ej. al cambiar el idioma)
+        val returnTo = savedInstanceState?.getString("screen")
+        // Se cargan ajustes y sesión guardados en DataStore antes de mostrar la primera pantalla
+        lifecycleScope.launch {
+            val p = ds.data.first()
+            dark = p[K.DARK] ?: DEFAULT_DARK
+            notif = p[K.NOTIF] ?: DEFAULT_NOTIF
+            lang = p[K.LANG] ?: DEFAULT_LANG
+            applyPalette()
+            if (!AppCompatDelegate.getApplicationLocales().toLanguageTags().startsWith(lang)) {
+                // Aplica el idioma guardado; la activity se recrea y vuelve a entrar por aquí
+                AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(lang))
+                return@launch
+            }
+
+            val id = p[K.USER_ID]
+            if (p[K.LOGGED_IN] == true && id != null) {
+                // Sesión conservada: se restaura el usuario sin pedir login
+                user = User(id, p[K.USER_USERNAME] ?: "", p[K.USER_NAME] ?: "", p[K.USER_EMAIL] ?: "")
+                reload()
+                val back = returnTo?.takeIf { it in listOf("home", "tasks", "calendar", "categories", "profile", "settings") }
+                show(back ?: "home")
+                if (back == null) notifyPending()
+            } else show("login")
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("screen", screen)
+    }
+
+    /** Avisa de las tareas pendientes. Solo si las notificaciones están activadas y el permiso concedido. */
+    private fun notifyPending() {
+        if (!notif) return
+        val today = Dates.today()
+        val pending = tasks.count { !it.done && it.date <= today }
+        if (pending <= 0) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("tasks_channel", tr("Tareas", "Tasks"), NotificationManager.IMPORTANCE_DEFAULT))
+        nm.notify(
+            1,
+            NotificationCompat.Builder(this, "tasks_channel")
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle("TO DO List")
+                .setContentText(tr("Tienes $pending tarea(s) pendiente(s) para hoy", "You have $pending pending task(s) for today"))
+                .setContentIntent(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true)
+                .build()
+        )
     }
 
     private fun reload() {
@@ -177,10 +314,11 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             "categories" -> categories()
             "calendar" -> calendar()
             "profile" -> profile()
+            "settings" -> settingsScreen()
         }
     }
 
-    private fun shell(title: String, back: Boolean = true, nav: Boolean = true, b: LinearLayout) {
+    private fun shell(title: String, back: Boolean = true, nav: Boolean = true, b: LinearLayout, backTo: String = "tasks") {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
@@ -188,7 +326,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         if (back) {
             val bar = row().apply {
                 setPadding(d(18), d(8), d(18), d(6))
-                addView(txt("‹", 34f).apply { setOnClickListener { show("tasks") } }, LinearLayout.LayoutParams(d(45), d(46)))
+                addView(txt("‹", 34f).apply { setOnClickListener { show(backTo) } }, LinearLayout.LayoutParams(d(45), d(46)))
                 addView(txt(title, 18f, white, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, d(46), 1f))
                 addView(View(this@MainActivity), LinearLayout.LayoutParams(d(45), 1))
             }
@@ -207,7 +345,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             setBackgroundColor(navBg)
         }
         val icons = mapOf("home" to "⌂", "tasks" to "☑", "calendar" to "▦", "profile" to "♙")
-        listOf("Inicio" to "home", "Tareas" to "tasks", "Calendario" to "calendar", "Perfil" to "profile").forEach { (n, s) ->
+        listOf(tr("Inicio", "Home") to "home", tr("Tareas", "Tasks") to "tasks", tr("Calendario", "Calendar") to "calendar", tr("Perfil", "Profile") to "profile").forEach { (n, s) ->
             val active = s == screen
             val v = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -230,28 +368,30 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         gap(b, 70)
         b.addView(txt("☑  TO DO List", 32f, white, true))
         gap(b, 7)
-        b.addView(txt("Organiza tu vida,\nuna tarea a la vez.", 15f, muted))
+        b.addView(txt(tr("Organiza tu vida,\nuna tarea a la vez.", "Organize your life,\none task at a time."), 15f, muted))
         gap(b, 48)
-        val userF = field("Usuario o correo electrónico")
-        val passF = field("Contraseña", type = passType)
+        val userF = field(tr("Usuario o correo electrónico", "Username or email"))
+        val passF = field(tr("Contraseña", "Password"), type = passType)
         b.addView(userF)
         gap(b, 8)
         b.addView(passF)
         gap(b, 10)
-        b.addView(btn("Iniciar sesión", {
+        b.addView(btn(tr("Iniciar sesión", "Sign in"), {
             // Sin trim ni cambios de mayúsculas: debe coincidir exactamente
             val u = db.login(userF.text.toString(), passF.text.toString())
             if (u == null) {
-                toast("Usuario o contraseña incorrectos")
+                toast(tr("Usuario o contraseña incorrectos", "Wrong username or password"))
                 passF.setText("")
             } else {
                 user = u
+                lifecycleScope.launch { saveSession(u) }
                 reload()
                 filter = "Todas"
                 show("home")
+                notifyPending()
             }
         }, purple))
-        b.addView(txt("¿No tienes cuenta? Regístrate", 13f, muted).apply {
+        b.addView(txt(tr("¿No tienes cuenta? Regístrate", "Don't have an account? Sign up"), 13f, muted).apply {
             gravity = Gravity.CENTER
             setPadding(0, d(8), 0, d(8))
             setOnClickListener { show("register") }
@@ -265,27 +405,31 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         gap(b, 20)
         b.addView(txt("☑ TO DO List", 23f, white, true))
         gap(b, 22)
-        b.addView(txt("Crear cuenta", 27f, white, true))
-        b.addView(txt("Regístrate para organizar tu vida, una tarea a la vez.", 14f, muted))
+        b.addView(txt(tr("Crear cuenta", "Create account"), 27f, white, true))
+        b.addView(txt(tr("Regístrate para organizar tu vida, una tarea a la vez.", "Sign up to organize your life, one task at a time."), 14f, muted))
         gap(b, 24)
-        val nameF = field("Nombre completo", type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-        val mailF = field("Correo electrónico", type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-        val passF = field("Contraseña (mínimo 4 caracteres)", type = passType)
-        val confF = field("Confirmar contraseña", type = passType)
+        val nameF = field(tr("Nombre completo", "Full name"), type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        val mailF = field(tr("Correo electrónico", "Email"), type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val passF = field(tr("Contraseña (mínimo 4 caracteres)", "Password (at least 4 characters)"), type = passType)
+        val confF = field(tr("Confirmar contraseña", "Confirm password"), type = passType)
         listOf(nameF, mailF, passF, confF).forEach { b.addView(it); gap(b, 8) }
-        b.addView(btn("Registrarse", {
+        b.addView(btn(tr("Registrarse", "Sign up"), {
             val name = nameF.text.toString().trim()
             val mail = mailF.text.toString().trim()
             val pass = passF.text.toString()
             when {
-                name.isEmpty() -> toast("Escribe tu nombre")
-                !Patterns.EMAIL_ADDRESS.matcher(mail).matches() -> toast("Correo no válido")
-                pass.length < 4 -> toast("La contraseña debe tener al menos 4 caracteres")
-                pass != confF.text.toString() -> toast("Las contraseñas no coinciden")
+                name.isEmpty() -> toast(tr("Escribe tu nombre", "Enter your name"))
+                !Patterns.EMAIL_ADDRESS.matcher(mail).matches() -> toast(tr("Correo no válido", "Invalid email"))
+                pass.length < 4 -> toast(tr("La contraseña debe tener al menos 4 caracteres", "Password must be at least 4 characters"))
+                pass != confF.text.toString() -> toast(tr("Las contraseñas no coinciden", "Passwords do not match"))
                 else -> {
                     val u = db.register(name, mail, pass)
-                    if (u == null) toast("Ese correo ya está registrado")
-                    else { user = u; reload(); filter = "Todas"; toast("Cuenta creada"); show("home") }
+                    if (u == null) toast(tr("Ese correo ya está registrado", "That email is already registered"))
+                    else {
+                        user = u
+                        lifecycleScope.launch { saveSession(u) }
+                        reload(); filter = "Todas"; toast(tr("Cuenta creada", "Account created")); show("home")
+                    }
                 }
             }
         }, purple))
@@ -311,14 +455,14 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         val today = Dates.today()
         b.addView(txt("☑ TO DO List", 20f, purple, true))
         gap(b, 8)
-        b.addView(txt("Hola, ${u.name.substringBefore(" ")} 👋", 26f, white, true))
-        b.addView(txt("Aquí tienes un resumen de tus tareas.", 13f, muted))
+        b.addView(txt(tr("Hola, ${u.name.substringBefore(" ")} 👋", "Hi, ${u.name.substringBefore(" ")} 👋"), 26f, white, true))
+        b.addView(txt(tr("Aquí tienes un resumen de tus tareas.", "Here is a summary of your tasks."), 13f, muted))
         gap(b, 16)
         val stats = row()
         listOf(
-            "${tasks.count { !it.done }}\nPendientes" to purple,
-            "${tasks.count { !it.done && it.date == today }}\nPara hoy" to Color.rgb(18, 67, 54),
-            "${tasks.count { it.done }}\nCompletadas" to Color.rgb(46, 37, 82)
+            "${tasks.count { !it.done }}\n${tr("Pendientes", "Pending")}" to purple,
+            "${tasks.count { !it.done && it.date == today }}\n${tr("Para hoy", "For today")}" to Color.rgb(18, 67, 54),
+            "${tasks.count { it.done }}\n${tr("Completadas", "Completed")}" to Color.rgb(46, 37, 82)
         ).forEach { (s, c) ->
             stats.addView(
                 txt(s, 17f, Color.WHITE, true).apply {
@@ -332,11 +476,11 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         b.addView(stats)
         gap(b, 14)
         val hdr = row()
-        hdr.addView(txt("Tareas de hoy", 17f, white, true), LinearLayout.LayoutParams(0, d(32), 1f))
-        hdr.addView(txt("Ver todas ›", 13f, muted).apply { setOnClickListener { show("tasks") } })
+        hdr.addView(txt(tr("Tareas de hoy", "Today's tasks"), 17f, white, true), LinearLayout.LayoutParams(0, d(32), 1f))
+        hdr.addView(txt(tr("Ver todas ›", "See all ›"), 13f, muted).apply { setOnClickListener { show("tasks") } })
         b.addView(hdr)
         val todays = tasks.filter { !it.done && it.date <= today }.take(3)
-        if (todays.isEmpty()) b.addView(txt("No tienes tareas pendientes para hoy 🎉", 13f, muted).apply { setPadding(0, d(8), 0, d(8)) })
+        if (todays.isEmpty()) b.addView(txt(tr("No tienes tareas pendientes para hoy 🎉", "You have no pending tasks for today 🎉"), 13f, muted).apply { setPadding(0, d(8), 0, d(8)) })
         todays.forEach { taskCard(b, it) }
         b.addView(addButton(15))
         shell("", false, true, b)
@@ -353,7 +497,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(txt(t.title, 15f))
-            addView(txt(if (t.done) "${t.category} · ${t.priority}" else "${t.priority}  ◷ $whenTxt", 12f, muted))
+            addView(txt(if (t.done) "${lbl(t.category)} · ${lbl(t.priority)}" else "${lbl(t.priority)}  ◷ $whenTxt", 12f, muted))
         }
         r.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
         r.addView(txt("›", 22f, muted))
@@ -362,15 +506,15 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 
     private fun taskList() {
         val b = body()
-        b.addView(txt("Mis tareas", 26f, white, true))
+        b.addView(txt(tr("Mis tareas", "My tasks"), 26f, white, true))
         gap(b, 9)
-        val search = field("⌕  Buscar tareas...")
+        val search = field(tr("⌕  Buscar tareas...", "⌕  Search tasks..."))
         b.addView(search)
         gap(b, 8)
         val filters = row()
         listOf("Todas", "Pendientes", "En proceso", "Completadas").forEach { f ->
             filters.addView(
-                txt(f, 11f, if (filter == f) Color.WHITE else white).apply {
+                txt(lbl(f), 11f, if (filter == f) Color.WHITE else white).apply {
                     gravity = Gravity.CENTER
                     background = shape(if (filter == f) purple else card, 28, edge)
                     setOnClickListener { filter = f; show("tasks") }
@@ -379,11 +523,11 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             )
         }
         b.addView(filters)
-        b.addView(txt("Ver categorías  ›", 13f, purple).apply {
+        b.addView(txt(tr("Ver categorías  ›", "See categories  ›"), 13f, purple).apply {
             setPadding(0, d(10), 0, d(5))
             setOnClickListener { show("categories") }
         })
-        if (filter in cats) b.addView(txt("Categoría: $filter", 12f, muted))
+        if (filter in cats) b.addView(txt(tr("Categoría: ", "Category: ") + lbl(filter), 12f, muted))
         gap(b, 6)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val today = Dates.today()
@@ -398,7 +542,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                     else -> it.category == filter
                 }
             }
-            if (res.isEmpty()) list.addView(txt("No hay tareas para mostrar", 13f, muted).apply { setPadding(0, d(10), 0, d(10)) })
+            if (res.isEmpty()) list.addView(txt(tr("No hay tareas para mostrar", "No tasks to show"), 13f, muted).apply { setPadding(0, d(10), 0, d(10)) })
             res.forEach { taskCard(list, it) }
         }
         fill()
@@ -421,30 +565,35 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             background = shape(card, 16, edge)
             setPadding(d(18), d(18), d(18), d(18))
             addView(txt(t.title, 18f, white, true))
-            addView(txt(t.priority, 13f, red))
+            addView(txt(lbl(t.priority), 13f, red))
             gap(this, 14)
-            addView(txt("▦  Fecha y hora\n     $whenTxt\n\n▣  Categoría\n     ${t.category}\n\n▤  Descripción\n     ${t.description.ifBlank { "Sin descripción" }}", 15f))
+            addView(txt(
+                tr("▦  Fecha y hora", "▦  Date and time") + "\n     $whenTxt\n\n" +
+                        tr("▣  Categoría", "▣  Category") + "\n     ${lbl(t.category)}\n\n" +
+                        tr("▤  Descripción", "▤  Description") + "\n     ${t.description.ifBlank { tr("Sin descripción", "No description") }}",
+                15f
+            ))
         }
         b.addView(box)
         gap(b, 12)
-        b.addView(btn(if (t.done) "Marcar como pendiente" else "Marcar como completada", {
+        b.addView(btn(if (t.done) tr("Marcar como pendiente", "Mark as pending") else tr("Marcar como completada", "Mark as completed"), {
             t.done = !t.done
             db.updateTask(t)
             reload(); selected = tasks.firstOrNull { it.id == t.id }
             show("detail")
         }, purple))
-        b.addView(btn("✎  Editar", { editing = true; show("add") }))
-        b.addView(btn("▢  Eliminar", {
+        b.addView(btn(tr("✎  Editar", "✎  Edit"), { editing = true; show("add") }))
+        b.addView(btn(tr("▢  Eliminar", "▢  Delete"), {
             AlertDialog.Builder(this)
-                .setTitle("Eliminar tarea")
-                .setMessage("¿Seguro que quieres eliminar \"${t.title}\"?")
-                .setPositiveButton("Eliminar") { _, _ ->
+                .setTitle(tr("Eliminar tarea", "Delete task"))
+                .setMessage(tr("¿Seguro que quieres eliminar \"${t.title}\"?", "Are you sure you want to delete \"${t.title}\"?"))
+                .setPositiveButton(tr("Eliminar", "Delete")) { _, _ ->
                     db.deleteTask(t.id); reload(); selected = null; show("tasks")
                 }
-                .setNegativeButton("Cancelar", null)
+                .setNegativeButton(tr("Cancelar", "Cancel"), null)
                 .show()
         }, card, red))
-        shell("Detalle de tarea", true, false, b)
+        shell(tr("Detalle de tarea", "Task details"), true, false, b)
     }
 
     private fun form() {
@@ -455,17 +604,17 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         var prio = old?.priority ?: "Alta"
 
         gap(b, 4)
-        b.addView(txt("Título *", 13f, muted))
-        val title = field("Título *", old?.title ?: "")
+        b.addView(txt(tr("Título *", "Title *"), 13f, muted))
+        val title = field(tr("Título *", "Title *"), old?.title ?: "")
         b.addView(title)
         gap(b, 8)
-        b.addView(txt("Descripción", 13f, muted))
-        val desc = field("Descripción", old?.description ?: "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+        b.addView(txt(tr("Descripción", "Description"), 13f, muted))
+        val desc = field(tr("Descripción", "Description"), old?.description ?: "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
         desc.minHeight = d(85)
         desc.gravity = Gravity.TOP
         b.addView(desc)
         gap(b, 10)
-        b.addView(txt("Fecha y hora", 13f, muted))
+        b.addView(txt(tr("Fecha y hora", "Date and time"), 13f, muted))
         val dates = row()
         val dateBtn = btn("▦  ${Dates.pretty(date)}", {}, card, null, 46)
         val timeBtn = btn("◷  ${Dates.time(time)}", {}, card, null, 46)
@@ -487,7 +636,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         dates.addView(timeBtn, LinearLayout.LayoutParams(0, d(46), 1f))
         b.addView(dates)
         gap(b, 8)
-        b.addView(txt("Prioridad", 13f, muted))
+        b.addView(txt(tr("Prioridad", "Priority"), 13f, muted))
         val ps = row()
         val prios = listOf("Alta", "Media", "Baja")
         fun paint() {
@@ -499,7 +648,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         }
         prios.forEach { p ->
             ps.addView(
-                txt(p, 14f, white, true).apply {
+                txt(lbl(p), 14f, white, true).apply {
                     gravity = Gravity.CENTER
                     setOnClickListener { prio = p; paint() }
                 },
@@ -509,18 +658,18 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         paint()
         b.addView(ps)
         gap(b, 10)
-        b.addView(txt("Categoría", 13f, muted))
+        b.addView(txt(tr("Categoría", "Category"), 13f, muted))
         val sp = Spinner(this)
-        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, cats)
+        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, cats.map { lbl(it) })
         sp.setSelection(cats.indexOf(old?.category ?: "Personal").coerceAtLeast(0))
         b.addView(sp)
         gap(b, 18)
-        b.addView(btn("Guardar tarea", {
+        b.addView(btn(tr("Guardar tarea", "Save task"), {
             val tt = title.text.toString().trim()
             if (tt.isEmpty()) {
-                toast("El título es obligatorio")
+                toast(tr("El título es obligatorio", "The title is required"))
             } else {
-                val cat = sp.selectedItem.toString()
+                val cat = cats[sp.selectedItemPosition.coerceIn(0, cats.lastIndex)]
                 if (old != null) {
                     old.title = tt; old.description = desc.text.toString().trim()
                     old.date = date; old.time = time; old.priority = prio; old.category = cat
@@ -539,7 +688,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                 }
             }
         }, purple))
-        shell(if (old == null) "Agregar tarea" else "Editar tarea", true, false, b)
+        shell(if (old == null) tr("Agregar tarea", "Add task") else tr("Editar tarea", "Edit task"), true, false, b)
     }
 
     private fun categories() {
@@ -553,13 +702,13 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                 background = shape(colors[i], 15, if (i == 0) edge else 0)
                 setPadding(d(15), d(13), d(15), d(13))
                 addView(txt(icons[i], 20f, fg))
-                addView(txt(p.first, 16f, fg, true), LinearLayout.LayoutParams(0, d(32), 1f).apply { leftMargin = d(12) })
+                addView(txt(lbl(p.first), 16f, fg, true), LinearLayout.LayoutParams(0, d(32), 1f).apply { leftMargin = d(12) })
                 addView(txt("${p.second}", 15f, fg))
                 setOnClickListener { filter = if (i == 0) "Todas" else p.first; show("tasks") }
             }
             b.addView(r, LinearLayout.LayoutParams(-1, d(62)).apply { bottomMargin = d(10) })
         }
-        shell("Categorías", true, true, b)
+        shell(tr("Categorías", "Categories"), true, true, b)
     }
 
     // =====================================================================
@@ -585,7 +734,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         val first = Calendar.getInstance().apply { clear(); set(year, month, 1) }
         val offset = (first.get(Calendar.DAY_OF_WEEK) + 5) % 7 // semana inicia en lunes
         val grid = GridLayout(this).apply { columnCount = 7 }
-        listOf("L", "M", "M", "J", "V", "S", "D").forEach {
+        (if (lang == "en") listOf("M", "T", "W", "T", "F", "S", "S") else listOf("L", "M", "M", "J", "V", "S", "D")).forEach {
             grid.addView(txt(it, 12f, muted).apply { gravity = Gravity.CENTER }, GridLayout.LayoutParams().apply { width = d(47); height = d(34) })
         }
         repeat(offset) {
@@ -616,19 +765,19 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             grid.addView(cell, GridLayout.LayoutParams().apply { width = d(47); height = d(46) })
         }
         b.addView(grid, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        b.addView(txt("Ir a hoy", 13f, purple).apply {
+        b.addView(txt(tr("Ir a hoy", "Go to today"), 13f, purple).apply {
             gravity = Gravity.CENTER
             setPadding(0, d(8), 0, d(8))
             setOnClickListener { selDay = today; month = now.get(Calendar.MONTH); year = now.get(Calendar.YEAR); show("calendar") }
         }, LinearLayout.LayoutParams(-1, -2))
 
         gap(b, 6)
-        b.addView(txt("Tareas del ${Dates.long(selDay)}", 16f, white, true))
+        b.addView(txt(tr("Tareas del ${Dates.long(selDay)}", "Tasks for ${Dates.long(selDay)}"), 16f, white, true))
         gap(b, 8)
         val dayTasks = tasks.filter { it.date == selDay }
-        if (dayTasks.isEmpty()) b.addView(txt("No hay tareas este día", 13f, muted).apply { setPadding(0, d(4), 0, d(12)) })
+        if (dayTasks.isEmpty()) b.addView(txt(tr("No hay tareas este día", "No tasks this day"), 13f, muted).apply { setPadding(0, d(4), 0, d(12)) })
         dayTasks.forEach { taskCard(b, it) }
-        b.addView(btn("＋  Agregar tarea para este día", {
+        b.addView(btn(tr("＋  Agregar tarea para este día", "＋  Add task for this day"), {
             editing = false
             presetDate = selDay
             show("add")
@@ -656,7 +805,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
     private fun profile() {
         val u = user!!
         val b = body()
-        b.addView(txt("Perfil", 27f, white, true))
+        b.addView(txt(tr("Perfil", "Profile"), 27f, white, true))
         gap(b, 15)
         b.addView(
             txt(u.name.trim().take(1).uppercase().ifEmpty { "?" }, 34f, Color.WHITE, true).apply {
@@ -668,23 +817,24 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         b.addView(txt(u.name, 19f, white, true).apply { gravity = Gravity.CENTER; setPadding(0, d(10), 0, 0) })
         b.addView(txt(u.email, 14f, muted).apply { gravity = Gravity.CENTER })
         b.addView(
-            txt("${tasks.count { !it.done }} pendientes · ${tasks.count { it.done }} completadas", 12f, muted)
+            txt(tr("${tasks.count { !it.done }} pendientes · ${tasks.count { it.done }} completadas", "${tasks.count { !it.done }} pending · ${tasks.count { it.done }} completed"), 12f, muted)
                 .apply { gravity = Gravity.CENTER; setPadding(0, d(6), 0, d(18)) }
         )
 
-        b.addView(btn("✎   Editar perfil", {
-            val nameF = field("Nombre completo", u.name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-            val mailF = field("Correo electrónico", u.email, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-            dialogForm("Editar perfil", listOf(nameF, mailF), "Guardar") {
+        b.addView(btn("✎   " + tr("Editar perfil", "Edit profile"), {
+            val nameF = field(tr("Nombre completo", "Full name"), u.name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+            val mailF = field(tr("Correo electrónico", "Email"), u.email, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+            dialogForm(tr("Editar perfil", "Edit profile"), listOf(nameF, mailF), tr("Guardar", "Save")) {
                 val n = nameF.text.toString().trim()
                 val m = mailF.text.toString().trim()
                 when {
-                    n.isEmpty() -> { toast("Escribe tu nombre"); false }
-                    !Patterns.EMAIL_ADDRESS.matcher(m).matches() -> { toast("Correo no válido"); false }
+                    n.isEmpty() -> { toast(tr("Escribe tu nombre", "Enter your name")); false }
+                    !Patterns.EMAIL_ADDRESS.matcher(m).matches() -> { toast(tr("Correo no válido", "Invalid email")); false }
                     else -> {
                         db.updateProfile(u.id, n, m)
                         u.name = n; u.email = m
-                        toast("Perfil actualizado")
+                        lifecycleScope.launch { saveSession(u) }
+                        toast(tr("Perfil actualizado", "Profile updated"))
                         show("profile")
                         true
                     }
@@ -692,50 +842,139 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             }
         }))
 
-        b.addView(switchRow("♧   Notificaciones", prefs.getBoolean("notif", true)) { v ->
-            prefs.edit().putBoolean("notif", v).apply()
-            toast(if (v) "Notificaciones activadas" else "Notificaciones desactivadas")
-        })
-        b.addView(switchRow("☾   Tema oscuro", dark) { v ->
-            dark = v
-            prefs.edit().putBoolean("dark", v).apply()
-            applyPalette()
-            show("profile")
-        })
+        b.addView(btn("⚙   " + tr("Configuración", "Settings"), { show("settings") }))
 
-        b.addView(btn("♙   Cambiar contraseña", {
-            val cur = field("Contraseña actual", type = passType)
-            val nw = field("Nueva contraseña (mínimo 4 caracteres)", type = passType)
-            val cf = field("Confirmar nueva contraseña", type = passType)
-            dialogForm("Cambiar contraseña", listOf(cur, nw, cf), "Cambiar") {
+        b.addView(btn("♙   " + tr("Cambiar contraseña", "Change password"), {
+            val cur = field(tr("Contraseña actual", "Current password"), type = passType)
+            val nw = field(tr("Nueva contraseña (mínimo 4 caracteres)", "New password (at least 4 characters)"), type = passType)
+            val cf = field(tr("Confirmar nueva contraseña", "Confirm new password"), type = passType)
+            dialogForm(tr("Cambiar contraseña", "Change password"), listOf(cur, nw, cf), tr("Cambiar", "Change")) {
                 val n = nw.text.toString()
                 when {
-                    cur.text.isEmpty() -> { toast("Escribe tu contraseña actual"); false }
-                    n.length < 4 -> { toast("La nueva contraseña debe tener al menos 4 caracteres"); false }
-                    n != cf.text.toString() -> { toast("Las contraseñas no coinciden"); false }
-                    !db.changePassword(u.id, cur.text.toString(), n) -> { toast("La contraseña actual es incorrecta"); false }
-                    else -> { toast("Contraseña actualizada"); true }
+                    cur.text.isEmpty() -> { toast(tr("Escribe tu contraseña actual", "Enter your current password")); false }
+                    n.length < 4 -> { toast(tr("La nueva contraseña debe tener al menos 4 caracteres", "The new password must be at least 4 characters")); false }
+                    n != cf.text.toString() -> { toast(tr("Las contraseñas no coinciden", "Passwords do not match")); false }
+                    !db.changePassword(u.id, cur.text.toString(), n) -> { toast(tr("La contraseña actual es incorrecta", "The current password is incorrect")); false }
+                    else -> { toast(tr("Contraseña actualizada", "Password updated")); true }
                 }
             }
         }))
 
-        b.addView(btn("ⓘ   Ayuda", {
+        b.addView(btn("ⓘ   " + tr("Ayuda", "Help"), {
             AlertDialog.Builder(this)
-                .setTitle("Ayuda")
+                .setTitle(tr("Ayuda", "Help"))
                 .setMessage(
-                    "• Toca ＋ para agregar una tarea.\n" +
-                        "• Toca una tarea para ver su detalle, editarla, completarla o eliminarla.\n" +
-                        "• En Calendario, toca un día para ver sus tareas; el punto rojo indica tareas pendientes y el verde, completadas.\n" +
-                        "• Desde Perfil puedes editar tus datos, cambiar la contraseña y el tema."
+                    tr(
+                        "• Toca ＋ para agregar una tarea.\n" +
+                                "• Toca una tarea para ver su detalle, editarla, completarla o eliminarla.\n" +
+                                "• En Calendario, toca un día para ver sus tareas; el punto rojo indica tareas pendientes y el verde, completadas.\n" +
+                                "• Desde Perfil puedes editar tus datos y cambiar la contraseña; en Configuración, el tema, las notificaciones y el idioma.",
+                        "• Tap ＋ to add a task.\n" +
+                                "• Tap a task to see its details, edit it, complete it or delete it.\n" +
+                                "• In Calendar, tap a day to see its tasks; the red dot means pending tasks and the green one, completed.\n" +
+                                "• From Profile you can edit your data and change your password; in Settings, the theme, notifications and language."
+                    )
                 )
-                .setPositiveButton("Entendido", null)
+                .setPositiveButton(tr("Entendido", "Got it"), null)
                 .show()
         }))
 
-        b.addView(btn("⇥   Cerrar sesión", {
+        b.addView(btn("⇥   " + tr("Cerrar sesión", "Sign out"), {
+            lifecycleScope.launch { clearSession() }   // borra solo la sesión; los ajustes se conservan
             user = null; tasks = mutableListOf(); selected = null
             show("login")
         }, card, red))
         shell("", false, true, b)
+    }
+
+    // =====================================================================
+    // CONFIGURACIÓN (tema, notificaciones, idioma y restablecer)
+    // Cada cambio se guarda al instante en DataStore.
+    // =====================================================================
+    private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        toast(
+            if (granted) tr("Notificaciones activadas", "Notifications enabled")
+            else tr("Activa el permiso de notificaciones en los ajustes del sistema", "Allow notifications in the system settings")
+        )
+    }
+
+    private fun setNotifications(on: Boolean) {
+        notif = on
+        lifecycleScope.launch { saveNotif(on) }
+        if (on && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            toast(if (on) tr("Notificaciones activadas", "Notifications enabled") else tr("Notificaciones desactivadas", "Notifications disabled"))
+        }
+    }
+
+    private fun setLanguage(code: String) {
+        lang = code
+        // Primero se guarda y después se aplica: aplicar el idioma recrea la activity.
+        lifecycleScope.launch {
+            saveLang(code)
+            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(code))
+        }
+        show("settings")
+    }
+
+    private fun resetSettings() {
+        AlertDialog.Builder(this)
+            .setTitle(tr("Restablecer configuración", "Reset settings"))
+            .setMessage(
+                tr(
+                    "Se restaurarán el tema, las notificaciones y el idioma a sus valores predeterminados.",
+                    "Theme, notifications and language will be restored to their default values."
+                )
+            )
+            .setPositiveButton(tr("Restablecer", "Reset")) { _, _ ->
+                dark = DEFAULT_DARK
+                notif = DEFAULT_NOTIF
+                lang = DEFAULT_LANG
+                applyPalette()
+                toast(tr("Configuración restablecida", "Settings reset"))
+                show("settings")
+                lifecycleScope.launch {
+                    resetSavedSettings()
+                    AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(DEFAULT_LANG))
+                }
+            }
+            .setNegativeButton(tr("Cancelar", "Cancel"), null)
+            .show()
+    }
+
+    private fun settingsScreen() {
+        val b = body()
+        b.addView(txt(tr("Configuración", "Settings"), 27f, white, true))
+        gap(b, 4)
+        b.addView(txt(tr("Tus cambios se guardan automáticamente.", "Your changes are saved automatically."), 13f, muted))
+        gap(b, 16)
+
+        b.addView(switchRow("☾   " + tr("Tema oscuro", "Dark theme"), dark) { v ->
+            dark = v
+            lifecycleScope.launch { saveDark(v) }
+            applyPalette()
+            show("settings")
+        })
+        b.addView(switchRow("♧   " + tr("Notificaciones", "Notifications"), notif) { v -> setNotifications(v) })
+
+        b.addView(txt(tr("Idioma", "Language"), 13f, muted).apply { setPadding(0, d(8), 0, d(6)) })
+        val langs = row()
+        listOf("es" to "Español", "en" to "English").forEach { (code, name) ->
+            val active = lang == code
+            langs.addView(
+                txt(name, 14f, if (active) Color.WHITE else white, true).apply {
+                    gravity = Gravity.CENTER
+                    background = shape(if (active) purple else card, 14, edge)
+                    setOnClickListener { if (!active) setLanguage(code) }
+                },
+                LinearLayout.LayoutParams(0, d(46), 1f).apply { rightMargin = d(6) }
+            )
+        }
+        b.addView(langs)
+
+        gap(b, 22)
+        b.addView(btn("↺   " + tr("Restablecer configuración", "Reset settings"), { resetSettings() }, card, red))
+        shell("", true, false, b, "profile")
     }
 }
