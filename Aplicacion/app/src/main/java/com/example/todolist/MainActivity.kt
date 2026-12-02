@@ -44,6 +44,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import api.NuevoUsuarioRequest
+import api.RetrofitClient
 
 // ---------- DataStore (sesión + ajustes) ----------
 // Un solo DataStore con dos grupos de claves. Cerrar sesión borra solo las de sesión;
@@ -408,31 +410,60 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         b.addView(txt(tr("Crear cuenta", "Create account"), 27f, white, true))
         b.addView(txt(tr("Regístrate para organizar tu vida, una tarea a la vez.", "Sign up to organize your life, one task at a time."), 14f, muted))
         gap(b, 24)
+
         val nameF = field(tr("Nombre completo", "Full name"), type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
         val mailF = field(tr("Correo electrónico", "Email"), type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
         val passF = field(tr("Contraseña (mínimo 4 caracteres)", "Password (at least 4 characters)"), type = passType)
         val confF = field(tr("Confirmar contraseña", "Confirm password"), type = passType)
         listOf(nameF, mailF, passF, confF).forEach { b.addView(it); gap(b, 8) }
+
         b.addView(btn(tr("Registrarse", "Sign up"), {
             val name = nameF.text.toString().trim()
             val mail = mailF.text.toString().trim()
             val pass = passF.text.toString()
+
             when {
                 name.isEmpty() -> toast(tr("Escribe tu nombre", "Enter your name"))
                 !Patterns.EMAIL_ADDRESS.matcher(mail).matches() -> toast(tr("Correo no válido", "Invalid email"))
                 pass.length < 4 -> toast(tr("La contraseña debe tener al menos 4 caracteres", "Password must be at least 4 characters"))
                 pass != confF.text.toString() -> toast(tr("Las contraseñas no coinciden", "Passwords do not match"))
                 else -> {
-                    val u = db.register(name, mail, pass)
-                    if (u == null) toast(tr("Ese correo ya está registrado", "That email is already registered"))
-                    else {
-                        user = u
-                        lifecycleScope.launch { saveSession(u) }
-                        reload(); filter = "Todas"; toast(tr("Cuenta creada", "Account created")); show("home")
+                    // Llamada HTTP al servidor usando Retrofit
+                    lifecycleScope.launch {
+                        try {
+                            val nuevoUsuario = NuevoUsuarioRequest(name, mail, pass)
+                            val response = RetrofitClient.instance.registrarUsuario(nuevoUsuario)
+
+                            if (response.isSuccessful) {
+                                // También lo registramos localmente para que tus tareas y sesión sigan funcionando
+                                val u = db.register(name, mail, pass)
+                                if (u == null) {
+                                    toast(tr("Ese correo ya está registrado localmente", "That email is already registered locally"))
+                                } else {
+                                    user = u
+                                    saveSession(u)
+                                    reload()
+                                    filter = "Todas"
+                                    val msg = response.body()?.mensaje ?: tr("Cuenta creada", "Account created")
+                                    toast(msg)
+                                    show("home")
+                                }
+                            } else {
+                                toast(tr("Error del servidor: ${response.code()}", "Server error: ${response.code()}"))
+                            }
+                        } catch (e: Exception) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                tr("Error de conexión: ${e.message}", "Connection error: ${e.message}"),
+                                Toast.LENGTH_LONG
+                            ).show()
+                            e.printStackTrace()
+                        }
                     }
                 }
             }
         }, purple))
+
         shell("", false, false, b)
     }
 
@@ -977,4 +1008,6 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         b.addView(btn("↺   " + tr("Restablecer configuración", "Reset settings"), { resetSettings() }, card, red))
         shell("", true, false, b, "profile")
     }
+
+
 }
