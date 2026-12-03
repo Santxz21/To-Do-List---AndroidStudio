@@ -7,7 +7,7 @@ android {
     compileSdk {
         version = release(37)
     }
-
+//actualizacion 1
     defaultConfig {
         applicationId = "com.example.todolist"
         minSdk = 35
@@ -17,7 +17,6 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-//cambio 1
     buildTypes {
         release {
             optimization {
