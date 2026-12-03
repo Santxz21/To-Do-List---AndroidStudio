@@ -1,5 +1,9 @@
 package com.example.todolist
 
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -36,6 +40,7 @@ import kotlinx.coroutines.launch
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -46,10 +51,16 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import api.NuevoUsuarioRequest
 import api.RetrofitClient
+import kotlin.math.sqrt
+
 
 // ---------- DataStore (sesión + ajustes) ----------
 // Un solo DataStore con dos grupos de claves. Cerrar sesión borra solo las de sesión;
 // restablecer borra solo las de ajustes.
+
+
+
+
 private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = "todolist_app_data")
 
 private object K {
@@ -65,7 +76,49 @@ private object K {
     val LANG = stringPreferencesKey("language")
 }
 
-class MainActivity : androidx.appcompat.app.AppCompatActivity() {
+
+
+class MainActivity : androidx.appcompat.app.AppCompatActivity(), SensorEventListener {
+
+
+    private lateinit var sensorManager: SensorManager
+    private var accelerometer: Sensor? = null
+    private var lastShakeTime = 0L
+    private val ShakeThreshold = 25f
+
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        event?.let {
+            val x = it.values[0]
+            val y = it.values[1]
+            val z = it.values[2]
+
+            val acceleration = sqrt(
+                x * x + y * y + z * z
+            )
+            val currentTime = System.currentTimeMillis()
+
+            if (
+                acceleration > ShakeThreshold &&
+                currentTime - lastShakeTime > 1000
+            ) {
+                lastShakeTime = currentTime
+                showShakeConfirmation()
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+    }
+
+    private fun showShakeConfirmation() {
+        AlertDialog.Builder(this)
+            .setTitle("Movimiento detectado!")
+            .setMessage("¿Quieres completar la tarea?")
+            .setPositiveButton("Sí") { _, _ ->}
+            .setNegativeButton("No", null)
+            .show()
+}
 
     // ---------- Paleta (cambia con el tema claro/oscuro) ----------
     private var bg = Color.rgb(10, 16, 34)
@@ -268,6 +321,9 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                 if (back == null) notifyPending()
             } else show("login")
         }
+
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -412,31 +468,31 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         gap(b, 24)
 
         val nameF = field(tr("Nombre completo", "Full name"), type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-        val mailF = field(tr("Correo electrónico", "Email"), type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-        val passF = field(tr("Contraseña (mínimo 4 caracteres)", "Password (at least 4 characters)"), type = passType)
+        val emailF = field(tr("Correo electrónico", "Email"), type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val passF = field(tr("Contraseña (mínimo 8 caracteres)", "Password (at least 8 characters)"), type = passType)
         val confF = field(tr("Confirmar contraseña", "Confirm password"), type = passType)
-        listOf(nameF, mailF, passF, confF).forEach { b.addView(it); gap(b, 8) }
+        listOf(nameF, emailF, passF, confF).forEach { b.addView(it); gap(b, 8) }
 
         b.addView(btn(tr("Registrarse", "Sign up"), {
             val name = nameF.text.toString().trim()
-            val mail = mailF.text.toString().trim()
-            val pass = passF.text.toString()
+            val email = emailF.text.toString().trim()
+            val password = passF.text.toString()
 
             when {
                 name.isEmpty() -> toast(tr("Escribe tu nombre", "Enter your name"))
-                !Patterns.EMAIL_ADDRESS.matcher(mail).matches() -> toast(tr("Correo no válido", "Invalid email"))
-                pass.length < 4 -> toast(tr("La contraseña debe tener al menos 4 caracteres", "Password must be at least 4 characters"))
-                pass != confF.text.toString() -> toast(tr("Las contraseñas no coinciden", "Passwords do not match"))
+                !Patterns.EMAIL_ADDRESS.matcher(email).matches() -> toast(tr("Correo no válido", "Invalid email"))
+                password.length < 8 -> toast(tr("La contraseña debe tener al menos 8 caracteres", "Password must be at least 8 characters"))
+                password != confF.text.toString() -> toast(tr("Las contraseñas no coinciden", "Passwords do not match"))
                 else -> {
                     // Llamada HTTP al servidor usando Retrofit
                     lifecycleScope.launch {
                         try {
-                            val nuevoUsuario = NuevoUsuarioRequest(name, mail, pass)
+                            val nuevoUsuario = NuevoUsuarioRequest(name = name, email = email, password = password)
                             val response = RetrofitClient.instance.registrarUsuario(nuevoUsuario)
 
                             if (response.isSuccessful) {
                                 // También lo registramos localmente para que tus tareas y sesión sigan funcionando
-                                val u = db.register(name, mail, pass)
+                                val u = db.register(name, email, password)
                                 if (u == null) {
                                     toast(tr("Ese correo ya está registrado localmente", "That email is already registered locally"))
                                 } else {
@@ -449,7 +505,8 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                                     show("home")
                                 }
                             } else {
-                                toast(tr("Error del servidor: ${response.code()}", "Server error: ${response.code()}"))
+                                val detalle = response.errorBody()?.string()?.take(200) ?: ""
+                                toast(tr("Error del servidor: ${response.code()} $detalle", "Server error: ${response.code()} $detalle"))
                             }
                         } catch (e: Exception) {
                             Toast.makeText(
@@ -854,10 +911,10 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 
         b.addView(btn("✎   " + tr("Editar perfil", "Edit profile"), {
             val nameF = field(tr("Nombre completo", "Full name"), u.name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-            val mailF = field(tr("Correo electrónico", "Email"), u.email, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-            dialogForm(tr("Editar perfil", "Edit profile"), listOf(nameF, mailF), tr("Guardar", "Save")) {
+            val emailF = field(tr("Correo electrónico", "Email"), u.email, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+            dialogForm(tr("Editar perfil", "Edit profile"), listOf(nameF, emailF), tr("Guardar", "Save")) {
                 val n = nameF.text.toString().trim()
-                val m = mailF.text.toString().trim()
+                val m = emailF.text.toString().trim()
                 when {
                     n.isEmpty() -> { toast(tr("Escribe tu nombre", "Enter your name")); false }
                     !Patterns.EMAIL_ADDRESS.matcher(m).matches() -> { toast(tr("Correo no válido", "Invalid email")); false }

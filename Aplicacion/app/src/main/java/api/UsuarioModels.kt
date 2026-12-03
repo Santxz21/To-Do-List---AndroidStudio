@@ -1,14 +1,15 @@
 package api
 
-// Datos que envías al servidor para crear el usuario
-
+// Debe coincidir EXACTAMENTE con el body de POST /users del Swagger:
+// { "name": "string", "email": "user@example.com", "password": "stringst", "photoUrl": "string" }
 data class NuevoUsuarioRequest(
     val name: String,
     val email: String,
-    val password: String
+    val password: String,
+    val photoUrl: String? = "http://localhost"   // si el servidor lo marca como obligatorio, pásale "" o una URL
 )
 
 data class ApiResponse(
-    val status: String?,
-    val mensaje: String?
+    val mensaje: String? = null,
+    val message: String? = null
 )
