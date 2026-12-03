@@ -1,3 +1,4 @@
+//revision 2
 pluginManagement {
     repositories {
         google {
