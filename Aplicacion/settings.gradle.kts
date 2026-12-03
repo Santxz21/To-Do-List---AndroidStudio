@@ -22,7 +22,6 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-
+// ya quedo tu
 rootProject.name = "To Do List"
 include(":app")
- // ya quedo tu :)
