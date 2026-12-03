@@ -581,6 +581,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             setOnClickListener { month++; if (month > 11) { month = 0; year++ }; show("calendar") }
         })
         b.addView(nav)
+//Proceso
 
         val first = Calendar.getInstance().apply { clear(); set(year, month, 1) }
         val offset = (first.get(Calendar.DAY_OF_WEEK) + 5) % 7 // semana inicia en lunes
@@ -652,6 +653,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         r.layoutParams = LinearLayout.LayoutParams(-1, d(50)).apply { bottomMargin = d(9) }
         return r
     }
+//Registro de perfil
 
     private fun profile() {
         val u = user!!
@@ -731,6 +733,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                 .setPositiveButton("Entendido", null)
                 .show()
         }))
+//cerrado de sesion
 
         b.addView(btn("⇥   Cerrar sesión", {
             user = null; tasks = mutableListOf(); selected = null
@@ -739,3 +742,5 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         shell("", false, true, b)
     }
 }
+//Fin
+
