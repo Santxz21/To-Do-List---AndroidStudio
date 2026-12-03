@@ -2,3 +2,6 @@
 plugins {
     alias(libs.plugins.android.application) apply false
 }
+
+
+// Prueba de commit desde Android Studio
