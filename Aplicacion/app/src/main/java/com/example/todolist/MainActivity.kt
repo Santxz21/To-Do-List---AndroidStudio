@@ -746,3 +746,5 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 
 
 // Nota: esta actividad concentra el flujo principal de la lista.
+
+// Nota: los estados de pantalla se mantienen dentro de la actividad.
