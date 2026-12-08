@@ -752,3 +752,5 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 // Nota: los componentes visuales usan la paleta definida arriba.
 
 // Nota: las fechas seleccionadas se muestran desde el calendario.
+
+// Nota: mantener los textos visibles en español para la interfaz.
