@@ -744,3 +744,5 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 }
 //Fin
 
+
+// Nota: esta actividad concentra el flujo principal de la lista.
