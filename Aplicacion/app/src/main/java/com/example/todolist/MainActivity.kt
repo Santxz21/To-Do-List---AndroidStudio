@@ -750,3 +750,5 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 // Nota: los estados de pantalla se mantienen dentro de la actividad.
 
 // Nota: los componentes visuales usan la paleta definida arriba.
+
+// Nota: las fechas seleccionadas se muestran desde el calendario.
