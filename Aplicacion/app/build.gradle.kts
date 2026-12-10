@@ -7,7 +7,7 @@ android {
     compileSdk {
         version = release(37)
     }
-
+//actualizacion 1
     defaultConfig {
         applicationId = "com.example.todolist"
         minSdk = 35
@@ -17,7 +17,6 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-
     buildTypes {
         release {
             optimization {
@@ -30,7 +29,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
 }
-
+//revision final
 dependencies {
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.appcompat)

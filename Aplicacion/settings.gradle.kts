@@ -1,3 +1,4 @@
+
 pluginManagement {
     repositories {
         google {
@@ -14,6 +15,7 @@ pluginManagement {
 plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
+//revision 2
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
@@ -21,7 +23,6 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-
+// ya quedo tu
 rootProject.name = "To Do List"
 include(":app")
- 

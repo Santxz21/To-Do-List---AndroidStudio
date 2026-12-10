@@ -335,6 +335,35 @@ class MainActivity : AppCompatActivity(), AppHost {
         lifecycleScope.launch {
             saveLang(code)
             AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(code))
+    // =====================================================================
+    // CALENDARIO
+    // =====================================================================
+    private fun calendar() {
+        val b = body()
+        val today = Dates.today()
+
+        // Encabezado con navegación de mes
+        val nav = row()
+        nav.addView(txt("‹", 27f).apply {
+            setPadding(d(12), 0, d(12), 0)
+            setOnClickListener { month--; if (month < 0) { month = 11; year-- }; show("calendar") }
+        })
+        nav.addView(txt("${Dates.months[month]} $year", 17f, white, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, d(42), 1f))
+        nav.addView(txt("›", 27f).apply {
+            setPadding(d(12), 0, d(12), 0)
+            setOnClickListener { month++; if (month > 11) { month = 0; year++ }; show("calendar") }
+        })
+        b.addView(nav)
+//Proceso
+
+        val first = Calendar.getInstance().apply { clear(); set(year, month, 1) }
+        val offset = (first.get(Calendar.DAY_OF_WEEK) + 5) % 7 // semana inicia en lunes
+        val grid = GridLayout(this).apply { columnCount = 7 }
+        listOf("L", "M", "M", "J", "V", "S", "D").forEach {
+            grid.addView(txt(it, 12f, muted).apply { gravity = Gravity.CENTER }, GridLayout.LayoutParams().apply { width = d(47); height = d(34) })
+        }
+        repeat(offset) {
+            grid.addView(txt("", 12f), GridLayout.LayoutParams().apply { width = d(47); height = d(46) })
         }
         show("settings")
     }
@@ -351,6 +380,7 @@ class MainActivity : AppCompatActivity(), AppHost {
             AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(DEFAULT_LANG))
         }
     }
+//Registro de perfil
 
     // ---------- Notificaciones ----------
     private fun notifyPending() {
@@ -374,3 +404,84 @@ class MainActivity : AppCompatActivity(), AppHost {
         )
     }
 }
+
+        b.addView(btn("✎   Editar perfil", {
+            val nameF = field("Nombre completo", u.name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+            val mailF = field("Correo electrónico", u.email, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+            dialogForm("Editar perfil", listOf(nameF, mailF), "Guardar") {
+                val n = nameF.text.toString().trim()
+                val m = mailF.text.toString().trim()
+                when {
+                    n.isEmpty() -> { toast("Escribe tu nombre"); false }
+                    !Patterns.EMAIL_ADDRESS.matcher(m).matches() -> { toast("Correo no válido"); false }
+                    else -> {
+                        db.updateProfile(u.id, n, m)
+                        u.name = n; u.email = m
+                        toast("Perfil actualizado")
+                        show("profile")
+                        true
+                    }
+                }
+            }
+        }))
+
+        b.addView(switchRow("♧   Notificaciones", prefs.getBoolean("notif", true)) { v ->
+            prefs.edit().putBoolean("notif", v).apply()
+            toast(if (v) "Notificaciones activadas" else "Notificaciones desactivadas")
+        })
+        b.addView(switchRow("☾   Tema oscuro", dark) { v ->
+            dark = v
+            prefs.edit().putBoolean("dark", v).apply()
+            applyPalette()
+            show("profile")
+        })
+
+        b.addView(btn("♙   Cambiar contraseña", {
+            val cur = field("Contraseña actual", type = passType)
+            val nw = field("Nueva contraseña (mínimo 4 caracteres)", type = passType)
+            val cf = field("Confirmar nueva contraseña", type = passType)
+            dialogForm("Cambiar contraseña", listOf(cur, nw, cf), "Cambiar") {
+                val n = nw.text.toString()
+                when {
+                    cur.text.isEmpty() -> { toast("Escribe tu contraseña actual"); false }
+                    n.length < 4 -> { toast("La nueva contraseña debe tener al menos 4 caracteres"); false }
+                    n != cf.text.toString() -> { toast("Las contraseñas no coinciden"); false }
+                    !db.changePassword(u.id, cur.text.toString(), n) -> { toast("La contraseña actual es incorrecta"); false }
+                    else -> { toast("Contraseña actualizada"); true }
+                }
+            }
+        }))
+
+        b.addView(btn("ⓘ   Ayuda", {
+            AlertDialog.Builder(this)
+                .setTitle("Ayuda")
+                .setMessage(
+                    "• Toca ＋ para agregar una tarea.\n" +
+                        "• Toca una tarea para ver su detalle, editarla, completarla o eliminarla.\n" +
+                        "• En Calendario, toca un día para ver sus tareas; el punto rojo indica tareas pendientes y el verde, completadas.\n" +
+                        "• Desde Perfil puedes editar tus datos, cambiar la contraseña y el tema."
+                )
+                .setPositiveButton("Entendido", null)
+                .show()
+        }))
+//cerrado de sesion
+
+        b.addView(btn("⇥   Cerrar sesión", {
+            user = null; tasks = mutableListOf(); selected = null
+            show("login")
+        }, card, red))
+        shell("", false, true, b)
+    }
+}
+//Fin
+
+
+// Nota: esta actividad concentra el flujo principal de la lista.
+
+// Nota: los estados de pantalla se mantienen dentro de la actividad.
+
+// Nota: los componentes visuales usan la paleta definida arriba.
+
+// Nota: las fechas seleccionadas se muestran desde el calendario.
+
+// Nota: mantener los textos visibles en español para la interfaz.
