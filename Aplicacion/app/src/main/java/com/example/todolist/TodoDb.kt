@@ -153,6 +153,14 @@ class TodoDb(ctx: Context) : SQLiteOpenHelper(ctx, "todolist.db", null, 1) {
         }
     }
 
+    fun getUser(id: Long): User? =
+        readableDatabase.rawQuery(
+            "SELECT id, username, name, email FROM users WHERE id = ?",
+            arrayOf(id.toString())
+        ).use { c ->
+            if (c.moveToFirst()) User(c.getLong(0), c.getString(1), c.getString(2), c.getString(3)) else null
+        }
+
     /** Crea un usuario nuevo. */
     fun register(name: String, email: String, password: String): User? {
         val id = insertUser(writableDatabase, email, name, email, password)
